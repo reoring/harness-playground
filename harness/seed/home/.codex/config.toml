@@ -1,0 +1,27 @@
+# Harness Playground: Codex talks to the playground's LLM gateway instead of api.openai.com.
+# The gateway answers with a scripted model, lets you answer by hand, or relays to the real API (see the UI).
+model = "gpt-5.5"
+model_provider = "playground"
+
+[model_providers.playground]
+name = "Harness Playground gateway"
+base_url = "http://playground:4000/openai/v1"
+# Dummy key (the gateway never forwards it). Real keys stay in the playground container.
+env_key = "PLAYGROUND_API_KEY"
+wire_api = "responses"
+# Each run started from the UI sets PLAYGROUND_RUN_ID so the gateway can group its requests.
+env_http_headers = { "x-playground-run" = "PLAYGROUND_RUN_ID" }
+
+[projects."/home/node/work/calc"]
+trust_level = "trusted"
+
+# Interactive screen: the first start would offer to migrate gpt-5.5 to Codex's newer default model and
+# rewrite `model` above (the playground's scripted model only knows the gpt-5.5 tool set). Mark the notices as seen.
+[tui]
+screen_reader_detection_done = true
+
+[tui.model_availability_nux]
+"gpt-6.1-sol" = 1
+
+[notice.model_migrations]
+"gpt-5.5" = "gpt-6-sol"

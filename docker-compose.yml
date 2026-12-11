@@ -1,0 +1,49 @@
+name: harness-playground
+
+# harness:    Claude Code, Codex CLI and pi, plus a small runner that starts them for the playground.
+#             It sits only on the internal "sandbox" network: no route to the internet, so every model
+#             request a harness makes has to go through the playground's LLM gateway.
+# playground: the UI and API (127.0.0.1:3200) and the LLM gateway (playground:4000, internal only).
+#             Real API keys for passthrough mode, if any, live here and never reach the harness container.
+# The harness container's home directory is not a volume: `docker compose down` resets everything.
+
+services:
+  harness:
+    build: ./harness
+    hostname: harness
+    networks: [sandbox]
+    # Codex runs every command inside a bubblewrap sandbox, which needs user namespaces.
+    # Docker's default seccomp / AppArmor profiles block them ("bwrap: No permissions to create a new namespace").
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7070/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 5s
+
+  playground:
+    build: ./playground
+    networks: [sandbox, default]
+    environment:
+      PORT: "3200"
+      GATEWAY_PORT: "4000"
+      PLAYGROUND_URL: http://localhost:3200
+      GATEWAY_PUBLIC_URL: http://playground:4000
+      RUNNER_URL: http://harness:7070
+      # passthrough mode (optional): put the keys in .env next to this file
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      PASSTHROUGH_ANTHROPIC_MODEL: ${PASSTHROUGH_ANTHROPIC_MODEL:-}
+      PASSTHROUGH_OPENAI_MODEL: ${PASSTHROUGH_OPENAI_MODEL:-}
+    ports:
+      - "127.0.0.1:3200:3200"
+    depends_on:
+      harness:
+        condition: service_healthy
+
+networks:
+  sandbox:
+    internal: true

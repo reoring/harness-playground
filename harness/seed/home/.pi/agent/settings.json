@@ -1,0 +1,6 @@
+{
+  "defaultProvider": "playground",
+  "defaultModel": "claude-opus-5-5",
+  "defaultProjectTrust": "always",
+  "radiusIntroShown": true
+}

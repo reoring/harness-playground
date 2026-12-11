@@ -1,0 +1,8 @@
+{
+  "hasCompletedOnboarding": true,
+  "theme": "dark",
+  "customApiKeyResponses": { "approved": ["ant-playground-dummy"], "rejected": [] },
+  "projects": {
+    "/home/node/work/calc": { "hasTrustDialogAccepted": true, "allowedTools": [] }
+  }
+}

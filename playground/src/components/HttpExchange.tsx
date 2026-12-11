@@ -1,0 +1,239 @@
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { t } from '../lib/i18n';
+import { buildRequest, responseJson, send, type BuiltRequest, type Method, type RequestSpec, type Row } from '../lib/http';
+import type { TraceEntry } from '../lib/trace';
+import { JsonView } from './JsonView';
+import { LlmResponseView } from './LlmView';
+import { RowsEditor } from './RowsEditor';
+import { Button, Callout, inputBase, StatusBadge } from './ui';
+
+/** いま画面に出ている ResponseView のエントリ (結果の要約が同じ文言を繰り返さないように) */
+const shownResponses = new Map<string, number>();
+const shownListeners = new Set<() => void>();
+const emitShown = () => shownListeners.forEach((l) => l());
+
+export function useResponseShown(id: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      shownListeners.add(cb);
+      return () => shownListeners.delete(cb);
+    },
+    () => (shownResponses.get(id) ?? 0) > 0,
+  );
+}
+
+export const METHOD_STYLE: Record<Method, string> = {
+  GET: 'bg-sky-100 text-sky-800',
+  POST: 'bg-amber-100 text-amber-800',
+  PUT: 'bg-orange-100 text-orange-800',
+  PATCH: 'bg-violet-100 text-violet-800',
+  DELETE: 'bg-rose-100 text-rose-800',
+};
+
+export function rawHttp(b: BuiltRequest): string {
+  const u = new URL(b.url);
+  const lines = [`${b.method} ${u.pathname}${u.search} HTTP/1.1`, `Host: ${u.host}`, ...Object.entries(b.headers).map(([k, v]) => `${k}: ${v}`)];
+  return lines.join('\n') + (b.body !== undefined ? `\n\n${b.body}` : '');
+}
+
+function parseJson(text: string): { ok: true; value: unknown } | { ok: false; error: string } {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** the body editor; tells you whether the JSON parses */
+function BodyEditor({ body, onChange, contentType }: { body: string; onChange: (v: string) => void; contentType: string }) {
+  const looksJson = /^\s*[[{]/.test(body);
+  const parsed = looksJson ? parseJson(body) : null;
+  // long bodies scroll inside the box (drag the corner to enlarge)
+  const rows = Math.min(Math.max(body.split('\n').length, 3), 18);
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-2 text-xs">
+        <span className="font-semibold text-slate-600">{t('ボディ', 'Body')}</span>
+        <code className="text-[11px] text-slate-500">{contentType || '—'}</code>
+        {parsed && (parsed.ok ? <span className="text-emerald-700">✓ JSON</span> : <span className="text-rose-700">✗ JSON: {parsed.error}</span>)}
+      </div>
+      <textarea className={`${inputBase} w-full leading-relaxed`} rows={rows} spellCheck={false} value={body} onChange={(e) => onChange(e.target.value)} />
+    </div>
+  );
+}
+
+/**
+ * 送る前に中身を見て・編集できる HTTP リクエスト。
+ * 親が spec を変えると編集内容はリセットされる。
+ */
+export function HttpExchange({
+  spec,
+  runId,
+  onResponse,
+  sendLabel,
+  disabled,
+  children,
+}: {
+  spec: RequestSpec;
+  runId?: string;
+  onResponse?: (entry: TraceEntry, json: Record<string, unknown> | undefined) => void;
+  sendLabel?: string;
+  disabled?: boolean;
+  /** 送信ボタンの下に置く補足 */
+  children?: ReactNode;
+}) {
+  const specKey = JSON.stringify(spec);
+  const [base, setBase] = useState(specKey);
+  const [url, setUrl] = useState(spec.url);
+  const [params, setParams] = useState<Row[]>(spec.params ?? []);
+  const [headers, setHeaders] = useState<Row[]>(spec.headers ?? []);
+  const [body, setBody] = useState(spec.body);
+  const [entry, setEntry] = useState<TraceEntry | null>(null);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // たたんだ項目のどれを開いているか (一度に 1 つ)
+  const [panel, setPanel] = useState<'headers' | 'params' | 'raw' | null>(null);
+  const toggle = (p: 'headers' | 'params' | 'raw') => setPanel(panel === p ? null : p);
+
+  if (specKey !== base) {
+    setBase(specKey);
+    setUrl(spec.url);
+    setParams(spec.params ?? []);
+    setHeaders(spec.headers ?? []);
+    setBody(spec.body);
+    setEntry(null);
+    setError(null);
+  }
+
+  const current: RequestSpec = { ...spec, url, params, headers, body };
+  let built: BuiltRequest | null = null;
+  try {
+    built = buildRequest(current);
+  } catch {
+    built = null;
+  }
+  const contentType = headers.find((h) => h.enabled !== false && h.key.toLowerCase() === 'content-type')?.value ?? '';
+  const keyHeaders = headers.filter((h) => h.enabled !== false && ['authorization', 'content-type', 'accept'].includes(h.key.toLowerCase()));
+
+  async function onSend() {
+    setSending(true);
+    setError(null);
+    try {
+      const e = await send(current, runId);
+      setEntry(e);
+      onResponse?.(e, responseJson(e));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2.5">
+      <div className="flex items-center gap-2">
+        <span className={`rounded px-2 py-1 font-mono text-xs font-bold ${METHOD_STYLE[spec.method]}`}>{spec.method}</span>
+        <input className={`${inputBase} min-w-0 flex-1`} value={url} onChange={(e) => setUrl(e.target.value)} />
+        <Button onClick={() => void onSend()} disabled={sending || disabled}>
+          {sending ? t('送信中…', 'Sending…') : (sendLabel ?? t('送信', 'Send'))} ▶
+        </Button>
+      </div>
+      {/* 誰として送るか (Authorization) と形式は、リクエスト行のすぐ下に常に見せる */}
+      <div className="-mt-1 pl-1 font-mono text-[11px] break-all text-slate-400">
+        {keyHeaders.map((h) => `${h.key}: ${h.value.length > 40 ? h.value.slice(0, 40) + '…' : h.value}`).join(' · ') || t('Authorization なし', 'no Authorization')}
+      </div>
+      {children}
+      {params.length > 0 && (
+        <div>
+          <div className="mb-1 text-xs font-semibold text-slate-500">{t('クエリパラメータ', 'Query parameters')}</div>
+          <RowsEditor rows={params} onChange={setParams} addLabel={t('+ パラメータを追加', '+ Add parameter')} />
+        </div>
+      )}
+      {spec.method !== 'GET' && body !== undefined && <BodyEditor body={body} onChange={setBody} contentType={contentType} />}
+      {/* たたんである項目は 1 行に並べ、開いた中身はその下に出す */}
+      <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-xs">
+        <Disclosure open={panel === 'headers'} onClick={() => toggle('headers')}>
+          {t('ヘッダー', 'Headers')} ({headers.filter((h) => h.enabled !== false).length})
+        </Disclosure>
+        {params.length === 0 && (
+          <Disclosure open={panel === 'params'} onClick={() => toggle('params')}>
+            {t('クエリパラメータ (なし)', 'Query parameters (none)')}
+          </Disclosure>
+        )}
+        {built && (
+          <Disclosure open={panel === 'raw'} onClick={() => toggle('raw')}>
+            {t('実際に送る HTTP リクエスト', 'The HTTP request that will be sent')}
+          </Disclosure>
+        )}
+      </div>
+      {panel === 'headers' && <RowsEditor rows={headers} onChange={setHeaders} addLabel={t('+ ヘッダーを追加', '+ Add header')} />}
+      {panel === 'params' && params.length === 0 && <RowsEditor rows={params} onChange={setParams} addLabel={t('+ パラメータを追加', '+ Add parameter')} />}
+      {panel === 'raw' && built && (
+        <pre className="max-h-[420px] overflow-auto rounded-md bg-slate-100 p-3 font-mono text-[11px] break-all whitespace-pre-wrap text-slate-700">{rawHttp(built)}</pre>
+      )}
+      {error && <Callout kind="danger">{error}</Callout>}
+      {entry && <ResponseView entry={entry} />}
+    </div>
+  );
+}
+
+function Disclosure({ open, onClick, children }: { open: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-expanded={open} onClick={onClick} className={`text-left font-semibold ${open ? 'text-slate-800' : 'text-slate-500 hover:text-slate-800'}`}>
+      <span aria-hidden className={`mr-1 inline-block transition-transform ${open ? 'rotate-90' : ''}`}>
+        ›
+      </span>
+      {children}
+    </button>
+  );
+}
+
+export function ResponseView({ entry }: { entry: TraceEntry }) {
+  const json = responseJson(entry);
+  const res = entry.response;
+  useEffect(() => {
+    shownResponses.set(entry.id, (shownResponses.get(entry.id) ?? 0) + 1);
+    emitShown();
+    return () => {
+      const n = (shownResponses.get(entry.id) ?? 1) - 1;
+      if (n > 0) shownResponses.set(entry.id, n);
+      else shownResponses.delete(entry.id);
+      emitShown();
+    };
+  }, [entry.id]);
+  return (
+    <div className="space-y-2 border-t border-slate-200 pt-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-semibold text-slate-500">{t('レスポンス', 'Response')}</span>
+        <StatusBadge status={res?.status} error={entry.error} />
+        <span className="text-slate-500">{res?.statusText}</span>
+        {entry.durationMs !== undefined && <span className="text-slate-400">{Math.round(entry.durationMs)} ms</span>}
+      </div>
+      {entry.error && <Callout kind="danger">{entry.error}</Callout>}
+      {res && entry.llm && res.status === 200 ? (
+        <LlmResponseView entry={entry} />
+      ) : res && json !== undefined ? (
+        <JsonView value={json} className="max-h-[360px] overflow-y-auto" />
+      ) : res?.body ? (
+        <pre className="max-h-[360px] overflow-auto rounded bg-slate-50 p-2 font-mono text-xs whitespace-pre-wrap">{res.body}</pre>
+      ) : (
+        res && <div className="text-xs text-slate-500">{t('(ボディなし)', '(no body)')}</div>
+      )}
+      {res && (
+        <details className="text-xs">
+          <summary className="cursor-pointer font-semibold text-slate-500 hover:text-slate-800">{t('レスポンスヘッダー', 'Response headers')}</summary>
+          <table className="mt-1 w-full font-mono text-[11px]">
+            <tbody>
+              {Object.entries(res.headers).map(([k, v]) => (
+                <tr key={k} className="border-b border-slate-200 align-top">
+                  <td className="py-0.5 pr-2 font-semibold whitespace-nowrap">{k}</td>
+                  <td className="py-0.5 break-all">{v}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+    </div>
+  );
+}

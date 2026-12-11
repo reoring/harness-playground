@@ -1,0 +1,28 @@
+{
+  "providers": {
+    "playground": {
+      "name": "Harness Playground gateway (Anthropic Messages)",
+      "baseUrl": "http://playground:4000/anthropic",
+      "api": "anthropic-messages",
+      "apiKey": "$PLAYGROUND_API_KEY",
+      "headers": { "x-playground-run": "$PLAYGROUND_RUN_ID" },
+      "models": [{ "id": "claude-opus-5-5", "name": "claude-opus-5-5 via playground", "contextWindow": 200000, "maxTokens": 8192 }]
+    },
+    "pg-responses": {
+      "name": "Harness Playground gateway (OpenAI Responses)",
+      "baseUrl": "http://playground:4000/openai/v1",
+      "api": "openai-responses",
+      "apiKey": "$PLAYGROUND_API_KEY",
+      "headers": { "x-playground-run": "$PLAYGROUND_RUN_ID" },
+      "models": [{ "id": "gpt-5.5", "name": "gpt-5.5 via playground (Responses)", "contextWindow": 200000, "maxTokens": 8192 }]
+    },
+    "pg-chat": {
+      "name": "Harness Playground gateway (Chat Completions)",
+      "baseUrl": "http://playground:4000/openai/v1",
+      "api": "openai-completions",
+      "apiKey": "$PLAYGROUND_API_KEY",
+      "headers": { "x-playground-run": "$PLAYGROUND_RUN_ID" },
+      "models": [{ "id": "gpt-5.5", "name": "gpt-5.5 via playground (Chat Completions)", "contextWindow": 200000, "maxTokens": 8192 }]
+    }
+  }
+}
